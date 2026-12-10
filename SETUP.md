@@ -84,6 +84,8 @@ docker compose up -d --build --wait relay
 
 The session stays in the Compose volume. Revoke it in Telegram's Devices settings when no longer needed. Don't copy its files to an MCP client or a Site.
 
+The bridge checks for a live Telegram response. After repeated network failures, it restarts using the saved session. It defers a restart during an active call and never retries a call or message. If Telegram revokes the session, sign in again using QR. To update an existing Docker Compose installation without removing its session volume, fetch the new version and run `docker compose --profile telegram up -d --build --wait`.
+
 ### Optional Telegram messages
 
 Set `CALLER_TELEGRAM_MESSAGING=1` in `.env` and in the MCP environment (`.env.mcp` or private Site settings). For messaging without voice calls, set `CALLER_TELEGRAM_CALLS=0`, generate the Telegram token, and follow the same QR login and container startup steps above. Only Saved Messages and individually approved chats are available. To approve a chat you are authorized to share with the AI:

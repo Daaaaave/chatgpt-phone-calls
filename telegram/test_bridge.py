@@ -4,10 +4,22 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from bridge import process, serve
+from bridge import process, serve, watch_connection
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_status_checks_telegram_not_just_cached_authorization(self):
+        account = AsyncMock(side_effect=[ConnectionError(), None])
+        self.assertFalse((await process(account, "status", {}))["connected"])
+        self.assertTrue((await process(account, "status", {}))["connected"])
+
+    async def test_watchdog_restarts_only_after_consecutive_network_failures(self):
+        account = AsyncMock(side_effect=[ConnectionError(), None, ConnectionError(), ConnectionError(), ConnectionError()])
+        restarts = []
+        await watch_connection(account, None, lambda: restarts.append(True), interval=0)
+        self.assertEqual(account.await_count, 5)
+        self.assertEqual(restarts, [True])
+
     async def test_voice_only_does_not_publish_messaging_routes(self):
         with patch.dict(os.environ, {"CALLER_TELEGRAM_TOKEN": "a" * 64, "CALLER_TELEGRAM_MESSAGING": "0"}):
             app = await serve()

@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 from uuid import UUID
 
@@ -109,7 +110,7 @@ async def configure(action):
 
 async def process(account, op, body):
     if op == "status":
-        return {"connected": bool(account and await account.is_user_authorized()), "native_calls": False}
+        return {"connected": bool(account and await telegram_reachable(account)), "native_calls": False}
     if not account or not await account.is_user_authorized():
         raise ValueError("Sign in to Telegram on the server first.")
     peers = read_peers()
@@ -152,6 +153,38 @@ async def process(account, op, body):
             return {"state": "already_submitted"}
         return {"state": "sent"}
     raise ValueError("Unsupported Telegram operation.")
+
+
+async def telegram_reachable(account):
+    try:
+        await asyncio.wait_for(account(functions.updates.GetStateRequest()), timeout=4)
+        return True
+    except errors.UnauthorizedError:
+        return False
+    except (OSError, TimeoutError):
+        return False
+
+
+async def watch_connection(account, calls, restart, *, interval=20, failures=3):
+    consecutive = 0
+    while True:
+        await asyncio.sleep(interval)
+        if calls and calls.active:
+            consecutive = 0
+            continue
+        try:
+            await asyncio.wait_for(account(functions.updates.GetStateRequest()), timeout=4)
+        except (OSError, TimeoutError):
+            consecutive += 1
+            if consecutive >= failures and not (calls and calls.active):
+                logging.warning("Telegram transport unavailable after repeated probes; restarting bridge")
+                restart()
+                return
+        except errors.RPCError:
+            # An RPC error means Telegram answered. Restarting cannot fix authorization or limits.
+            consecutive = 0
+        else:
+            consecutive = 0
 
 
 async def serve():
@@ -209,6 +242,18 @@ async def serve():
         app.router.add_get("/calls", call_route)
         app.on_shutdown.append(calls.shutdown)
     if account:
+        async def supervise(_):
+            task = asyncio.create_task(watch_connection(
+                account, calls, lambda: os.kill(os.getpid(), signal.SIGTERM)
+            ))
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        app.cleanup_ctx.append(supervise)
+
         async def close(_):
             await account.disconnect()
 
